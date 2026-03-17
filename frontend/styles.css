@@ -36,6 +36,13 @@ body {
   padding: 28px 6px 22px;
 }
 
+.hero-row {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
 .eyebrow {
   margin: 0 0 8px;
   color: var(--accent-strong);
@@ -233,10 +240,21 @@ button:disabled {
   cursor: wait;
 }
 
+.ghost-button {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--ink);
+}
+
 @media (max-width: 720px) {
   .app-shell {
     width: min(100%, calc(100% - 20px));
     padding-top: 20px;
+  }
+
+  .hero-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .messages {

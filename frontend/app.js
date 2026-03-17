@@ -2,6 +2,7 @@ const messagesEl = document.querySelector("#messages");
 const formEl = document.querySelector("#chat-form");
 const inputEl = document.querySelector("#message-input");
 const templateEl = document.querySelector("#message-template");
+const resetButtonEl = document.querySelector("#reset-button");
 const STORAGE_KEY = "oschan-history";
 
 const defaultHistory = [
@@ -38,6 +39,13 @@ function loadHistory() {
 
 function persistHistory() {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+}
+
+function resetConversation() {
+  history.splice(0, history.length, ...defaultHistory.map((message) => ({ ...message })));
+  persistHistory();
+  rerender();
+  inputEl.focus();
 }
 
 function escapeHtml(text) {
@@ -300,6 +308,10 @@ inputEl.addEventListener("keydown", (event) => {
     event.preventDefault();
     formEl.requestSubmit();
   }
+});
+
+resetButtonEl.addEventListener("click", () => {
+  resetConversation();
 });
 
 rerender();
