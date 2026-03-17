@@ -16,10 +16,13 @@ LM Studio 互換のチャット API が使える前提です。既定値はこ�
 
 ```bash
 uv sync
-uv run uvicorn backend.app:app --reload
+uv run oschan-dev
 ```
 
 ブラウザで `http://127.0.0.1:8000` を開いてください。
+
+`backend/` 以下を編集すると、自動で再起動されます。`frontend/` の静的ファイルはブラウザ再読み込みで反映されます。
+ポートを変えたいときは `PORT=8001 uv run oschan-dev` のように起動できます。
 
 `/api/health` では LM Studio への到達可否も確認できます。
 
@@ -28,5 +31,5 @@ uv run uvicorn backend.app:app --reload
 ```bash
 LM_STUDIO_BASE_URL=http://127.0.0.1:1234 \
 LM_STUDIO_MODEL=qwen/qwen3.5-9b \
-uv run uvicorn backend.app:app --reload
+uv run oschan-dev
 ```
