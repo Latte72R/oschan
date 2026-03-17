@@ -11,7 +11,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.prompts import SYSTEM_PROMPT, build_user_prompt
+from backend.prompts import (
+    CLASSIFIER_PROMPT,
+    SYSTEM_PROMPT,
+    build_classifier_input,
+    build_user_prompt,
+)
 from backend.rag import LocalKnowledgeBase
 
 
@@ -45,6 +50,7 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     sources: list[str]
+    mode: str
 
 
 async def fetch_lm_studio_models() -> list[str]:
@@ -167,7 +173,11 @@ async def post_json(path: str, payload: dict) -> dict:
     return response.json()
 
 
-async def call_lm_studio(messages: list[dict[str, str]]) -> str:
+async def call_lm_studio(
+    messages: list[dict[str, str]],
+    *,
+    temperature: float = 0.7,
+) -> str:
     model_name = LM_STUDIO_MODEL
     if not model_name:
         discovered_models = await fetch_lm_studio_models()
@@ -182,7 +192,7 @@ async def call_lm_studio(messages: list[dict[str, str]]) -> str:
     openai_payload = {
         "model": model_name,
         "messages": messages,
-        "temperature": 0.7,
+        "temperature": temperature,
     }
     system_prompt, legacy_input = flatten_messages_for_legacy_chat(messages)
     legacy_payload = {
@@ -209,11 +219,40 @@ async def call_lm_studio(messages: list[dict[str, str]]) -> str:
     ) from last_error
 
 
-def build_model_messages(user_messages: list[ChatMessage]) -> tuple[list[dict[str, str]], list[str]]:
+async def classify_conversation_mode(user_messages: list[ChatMessage]) -> str:
     latest_user_message = next(
         (message.content for message in reversed(user_messages) if message.role == "user"),
         "",
     )
+    recent_messages = [
+        (message.role, message.content)
+        for message in user_messages[-6:]
+        if message.role in {"user", "assistant"}
+    ]
+    classifier_messages = [
+        {"role": "system", "content": CLASSIFIER_PROMPT},
+        {
+            "role": "user",
+            "content": build_classifier_input(recent_messages, latest_user_message),
+        },
+    ]
+    raw_label = await call_lm_studio(classifier_messages, temperature=0.0)
+    normalized = raw_label.strip().lower()
+    if "os-focus" in normalized:
+        return "os-focus"
+    if "direct" in normalized:
+        return "direct"
+    return "bridge"
+
+
+async def build_model_messages(
+    user_messages: list[ChatMessage],
+) -> tuple[list[dict[str, str]], list[str], str]:
+    latest_user_message = next(
+        (message.content for message in reversed(user_messages) if message.role == "user"),
+        "",
+    )
+    conversation_mode = await classify_conversation_mode(user_messages)
     retrieved_context = knowledge_base.format_context(latest_user_message)
     prompt_messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for message in user_messages[-12:]:
@@ -223,7 +262,11 @@ def build_model_messages(user_messages: list[ChatMessage]) -> tuple[list[dict[st
     prompt_messages.append(
         {
             "role": "system",
-            "content": build_user_prompt(latest_user_message, retrieved_context),
+            "content": build_user_prompt(
+                latest_user_message,
+                retrieved_context,
+                conversation_mode,
+            ),
         }
     )
 
@@ -232,7 +275,7 @@ def build_model_messages(user_messages: list[ChatMessage]) -> tuple[list[dict[st
         source_label = f"{chunk.source} / {chunk.heading}"
         if source_label not in sources:
             sources.append(source_label)
-    return prompt_messages, sources
+    return prompt_messages, sources, conversation_mode
 
 
 @app.get("/api/health")
@@ -249,9 +292,9 @@ async def health() -> dict[str, str]:
 
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest) -> ChatResponse:
-    messages, sources = build_model_messages(request.messages)
+    messages, sources, mode = await build_model_messages(request.messages)
     reply = await call_lm_studio(messages)
-    return ChatResponse(reply=reply, sources=sources)
+    return ChatResponse(reply=reply, sources=sources, mode=mode)
 
 
 @app.get("/")
