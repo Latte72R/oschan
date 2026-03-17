@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -21,7 +21,7 @@ from backend.rag import LocalKnowledgeBase
 
 
 LM_STUDIO_BASE_URL = os.getenv("LM_STUDIO_BASE_URL", "http://100.111.96.48:1234")
-LM_STUDIO_MODEL = os.getenv("LM_STUDIO_MODEL", "gpt-oss-20b")
+LM_STUDIO_MODEL = os.getenv("LM_STUDIO_MODEL", "").strip()
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
 KNOWLEDGE_DIR = Path(__file__).resolve().parent / "knowledge"
@@ -53,45 +53,102 @@ class ChatResponse(BaseModel):
     mode: str
 
 
-async def fetch_lm_studio_models() -> list[str]:
-    candidate_paths = [
-        "/v1/models",
-        "/api/v1/models",
-    ]
+async def fetch_lm_studio_model_catalog() -> tuple[list[str], list[str]]:
+    available_models: list[str] = []
+    loaded_models: list[str] = []
 
-    for path in candidate_paths:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(f"{LM_STUDIO_BASE_URL}{path}")
-                response.raise_for_status()
-        except httpx.HTTPError:
-            continue
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            legacy_response = await client.get(f"{LM_STUDIO_BASE_URL}/api/v1/models")
+            legacy_response.raise_for_status()
+    except httpx.HTTPError:
+        legacy_response = None
 
-        data = response.json()
-        models = data.get("data")
-        if isinstance(models, list):
-            discovered = [item.get("id", "") for item in models if item.get("id")]
-            if discovered:
-                return discovered
-
+    if legacy_response is not None:
+        data = legacy_response.json()
         models = data.get("models")
         if isinstance(models, list):
-            discovered = [item.get("key", "") for item in models if item.get("key")]
-            loaded = []
-            unloaded = []
             for item in models:
                 key = item.get("key", "")
                 if not key:
                     continue
+                if item.get("type") == "embedding":
+                    continue
+                available_models.append(key)
                 if item.get("loaded_instances"):
-                    loaded.append(key)
-                else:
-                    unloaded.append(key)
-            discovered = loaded + [key for key in unloaded if key not in loaded]
-        if discovered:
-            return discovered
+                    loaded_models.append(key)
 
-    return []
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            openai_response = await client.get(f"{LM_STUDIO_BASE_URL}/v1/models")
+            openai_response.raise_for_status()
+    except httpx.HTTPError:
+        openai_response = None
+
+    if openai_response is not None:
+        data = openai_response.json()
+        models = data.get("data")
+        if isinstance(models, list):
+            for item in models:
+                model_id = item.get("id", "")
+                if not model_id:
+                    continue
+                lowered = model_id.lower()
+                if "embedding" in lowered or "embed" in lowered:
+                    continue
+                if model_id not in available_models:
+                    available_models.append(model_id)
+
+    deduped_available = list(dict.fromkeys(available_models))
+    deduped_loaded = [model for model in dict.fromkeys(loaded_models) if model in deduped_available]
+    return deduped_available, deduped_loaded
+
+
+async def fetch_lm_studio_models() -> list[str]:
+    available_models, loaded_models = await fetch_lm_studio_model_catalog()
+    return loaded_models + [model for model in available_models if model not in loaded_models]
+
+
+async def resolve_model_name() -> str:
+    available_models, loaded_models = await fetch_lm_studio_model_catalog()
+
+    if LM_STUDIO_MODEL:
+        if not available_models or LM_STUDIO_MODEL in available_models:
+            return LM_STUDIO_MODEL
+        if loaded_models:
+            return loaded_models[0]
+        if available_models:
+            return available_models[0]
+
+    if loaded_models:
+        return loaded_models[0]
+    if available_models:
+        return available_models[0]
+
+    raise HTTPException(
+        status_code=502,
+        detail="LM Studio の利用可能なモデルを見つけられませんでした。",
+    )
+
+
+async def resolve_model_candidates() -> list[str]:
+    available_models, loaded_models = await fetch_lm_studio_model_catalog()
+    candidates: list[str] = []
+
+    if LM_STUDIO_MODEL:
+        candidates.append(LM_STUDIO_MODEL)
+
+    candidates.extend(loaded_models)
+    candidates.extend(model for model in available_models if model not in loaded_models)
+
+    deduped = [model for model in dict.fromkeys(candidates) if model]
+    if deduped:
+        return deduped
+
+    raise HTTPException(
+        status_code=502,
+        detail="LM Studio の利用可能なモデルを見つけられませんでした。",
+    )
 
 
 def flatten_messages_for_legacy_chat(messages: list[dict[str, str]]) -> tuple[str, str]:
@@ -178,40 +235,31 @@ async def call_lm_studio(
     *,
     temperature: float = 0.7,
 ) -> str:
-    model_name = LM_STUDIO_MODEL
-    if not model_name:
-        discovered_models = await fetch_lm_studio_models()
-        if discovered_models:
-            model_name = discovered_models[0]
-    if not model_name:
-        raise HTTPException(
-            status_code=502,
-            detail="LM Studio のモデル名を決定できませんでした。",
-        )
-
-    openai_payload = {
-        "model": model_name,
-        "messages": messages,
-        "temperature": temperature,
-    }
     system_prompt, legacy_input = flatten_messages_for_legacy_chat(messages)
-    legacy_payload = {
-        "model": model_name,
-        "system_prompt": system_prompt,
-        "input": legacy_input,
-    }
 
     last_error: httpx.HTTPError | None = None
-    for path, payload in (
-        ("/v1/chat/completions", openai_payload),
-        ("/api/v1/chat", legacy_payload),
-    ):
-        try:
-            data = await post_json(path, payload)
-            return extract_reply_text(data)
-        except httpx.HTTPError as exc:
-            last_error = exc
-            continue
+    for model_name in await resolve_model_candidates():
+        openai_payload = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        legacy_payload = {
+            "model": model_name,
+            "system_prompt": system_prompt,
+            "input": legacy_input,
+        }
+
+        for path, payload in (
+            ("/v1/chat/completions", openai_payload),
+            ("/api/v1/chat", legacy_payload),
+        ):
+            try:
+                data = await post_json(path, payload)
+                return extract_reply_text(data)
+            except httpx.HTTPError as exc:
+                last_error = exc
+                continue
 
     raise HTTPException(
         status_code=502,
@@ -279,14 +327,21 @@ async def build_model_messages(
 
 
 @app.get("/api/health")
-async def health() -> dict[str, str]:
+async def health() -> dict[str, Any]:
     models = await fetch_lm_studio_models()
+    resolved_model = ""
+    if models or LM_STUDIO_MODEL:
+        try:
+            resolved_model = await resolve_model_name()
+        except HTTPException:
+            resolved_model = ""
     return {
         "status": "ok",
         "lm_studio_status": "reachable" if models else "unreachable",
         "lm_studio_base_url": LM_STUDIO_BASE_URL,
-        "model": LM_STUDIO_MODEL,
-        "discovered_model": models[0] if models else "",
+        "requested_model": LM_STUDIO_MODEL,
+        "resolved_model": resolved_model,
+        "available_models": models,
     }
 
 

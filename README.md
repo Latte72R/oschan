@@ -26,7 +26,7 @@ uv run oschan-dev
 
 `/api/health` では LM Studio への到達可否も確認できます。
 
-接続先やモデルを変える場合は環境変数で上書きできます。
+接続先やモデルを変える場合は環境変数で上書きできます。`LM_STUDIO_MODEL` を指定しなければ、LM Studio で現在ロードされている LLM を優先して自動で使います。
 
 ```bash
 LM_STUDIO_BASE_URL=http://127.0.0.1:1234 \
