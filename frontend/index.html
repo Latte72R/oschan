@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OSちゃん</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="hero">
+        <p class="eyebrow">OS and everyday chat</p>
+        <h1>OSちゃん</h1>
+        <p class="lead">
+          雑談もできるし、必要なら OS の仕組みまでちゃんと話せる相棒。
+        </p>
+      </section>
+
+      <section class="chat-panel">
+        <div id="messages" class="messages"></div>
+        <form id="chat-form" class="composer">
+          <textarea
+            id="message-input"
+            rows="3"
+            placeholder="たとえば: 最近スマホの電池の減りが早いんだけど、なんでだろう？"
+            required
+          ></textarea>
+          <div class="composer-row">
+            <p class="hint">`Ctrl+Enter` で送信。日本語で話しかけると、文脈に応じて OS の話もしてくれます。</p>
+            <button type="submit">送信</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <template id="message-template">
+      <article class="message">
+        <div class="meta"></div>
+        <div class="bubble"></div>
+        <div class="sources"></div>
+      </article>
+    </template>
+
+    <script src="/assets/app.js" defer></script>
+  </body>
+</html>
